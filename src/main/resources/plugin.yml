@@ -1,0 +1,10 @@
+name: YinwuFoliaRegions
+version: 1.0.13
+main: io.yinwu.foliaregions.YinwuFoliaRegions
+api-version: '26.3'
+folia-supported: true
+load: POSTWORLD
+authors: [Yinwu]
+description: 把 Folia 的 tick 区域按维度画到 BlueMap 上，并按区域 MSPT/TPS 着色（替代 BlueMap-Folia-Regions）
+website: https://github.com/
+depend: [BlueMap]

@@ -1,0 +1,59 @@
+# YinwuFoliaRegions 配置
+# 把 Folia 的 tick 区域按维度画到 BlueMap 上，并按区域 MSPT 着色。
+# 修改后 /bluemap reload 不会重载本文件的 interval/shape-y，
+# 需要重启服务端（或先把本插件 reload 一次）。
+
+# 刷新周期（tick）。20 = 1 秒。区域数量会随玩家移动变化，刷太快没意义。
+interval-ticks: 20
+
+# 边框绘制高度（方块 Y）。已关闭深度测试，所以这个值只影响正视图里的视觉位置。
+shape-y: 80
+
+# 是否画"真实轮廓"：true = 沿区块边界描出区域实际形状（凹形/带洞都能画）；
+# false = 画所有区块的外接矩形（简单但会框进不属于该区域的区块）。
+outline: true
+
+# 网页上是否默认隐藏这一层。false = 默认显示；
+# 无论 true/false，玩家都能在 BlueMap 图层菜单里自己勾选/取消。
+default-hidden: false
+
+# MSPT 分档阈值（毫秒）：< t1 绿、t1~t2 黄、t2~t3 橙、>= t3 红。
+# 生存服正常 MSPT 在 1~5；超过 20 就已经开始掉 tick 了。
+thresholds: [5.0, 10.0, 20.0]
+
+# ---- 加载范围层（真人与假人的区块票范围，独立一层）----
+# 总开关；false 时这一层不出现
+show-load-ranges: true
+# 真人是否也画（半径取服务端 server.properties 的 view-distance）
+include-real-players: true
+# 这一层默认是否隐藏
+load-ranges-default-hidden: false
+# 假人的票半径（区块数），要与 YinwuCommandPlayer 的 chunk.radius 一致：3 → 7x7
+bot-ticket-radius: 3
+
+# ---- 仿真范围层（真人的 simulation-distance；假人的票本身就是加载+仿真）----
+show-sim-ranges: true
+sim-ranges-default-hidden: true
+
+# ---- 强制加载区块层（/forceload 或插件 FORCED 票）----
+show-load-sources: true          # 加载源层：强制加载（红）/ 地狱门（橙）/ 末影珍珠（粉）
+load-sources-default-hidden: false
+
+# ---- 实体分布层（每个区域一个 POI：怪物/动物/掉落物/经验球）----
+show-entities: true
+entities-default-hidden: true
+# 没有实体也显示（0 也显示）
+entities-show-empty: false
+
+# ---- MSPT 峰值 ----
+# 着色指标：current = 当前 15 秒窗口；peak = 最近 peak-window-samples 次采样的峰值
+color-metric: current
+# 采样窗口（次）；按 20 tick 一次采样算，900 ≈ 15 分钟
+peak-window-samples: 900
+
+# ---- 在线玩家标记层 ----
+# 用 POI 标记画在线玩家（BlueMap 自带的玩家推送在 Folia 上不工作），图标用 playerheads 里的头像
+show-players: true
+players-default-hidden: false
+# 玩家标记显示正版头像（用 BlueMap 下载的 playerheads）
+show-player-heads: true
