@@ -29,7 +29,7 @@ import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.plugin.java.JavaPlugin;
 
-import java.util.ArrayDeque;
+import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -112,8 +112,7 @@ public final class YinwuFoliaRegions extends JavaPlugin {
     private volatile boolean shuttingDown;
     private long lastErrorLoggedAt;
     private double[] thresholds = {5.0D, 10.0D, 20.0D};
-    /** 每个区域最近 N 次采样的 MSPT，用来算峰值（键 = 世界#区域id）。 */
-    private final Map<String, ArrayDeque<Double>> msptHistory = new ConcurrentHashMap<>();
+    private final RegionPeaks msptHistory = new RegionPeaks();
     /** 地狱门加载点扫描缓存（扫区块的票有开销，5 秒一次）。 */
     private final Map<String, PortalScan> portalScans = new ConcurrentHashMap<>();
 
@@ -200,9 +199,11 @@ public final class YinwuFoliaRegions extends JavaPlugin {
             return;
         }
         try {
+            msptHistory.beginRefresh(getConfig().getInt("peak-window-samples", 900));
+            Map<String, Map<Long, int[]>> playersByWorld = new HashMap<>();
             for (BlueMapMap map : api.getMaps()) {
                 try {
-                    updateMap(map);
+                    updateMap(map, playersByWorld);
                 } catch (Throwable error) {
                     logError("地图 " + map.getId() + " 更新失败", error);
                 }
@@ -213,7 +214,7 @@ public final class YinwuFoliaRegions extends JavaPlugin {
         }
     }
 
-    private void updateMap(BlueMapMap map) {
+    private void updateMap(BlueMapMap map, Map<String, Map<Long, int[]>> playersByWorld) {
         BlueMapWorld blueMapWorld = map.getWorld();
         World world = resolveBukkitWorld(map, blueMapWorld);
         if (!(world instanceof CraftWorld craftWorld)) {
@@ -228,10 +229,11 @@ public final class YinwuFoliaRegions extends JavaPlugin {
         announceMapping(map, world);
         ServerLevel level = craftWorld.getHandle();
         String worldName = world.getName();
+        Map<Long, int[]> occupants = playersByWorld.computeIfAbsent(worldName, name -> indexPlayers(level));
         List<ShapeMarker> markers = new ArrayList<>();
         level.regioniser.computeForAllRegions(region -> {
             try {
-                markers.addAll(buildMarkers(worldName, region, level));
+                markers.addAll(buildMarkers(worldName, region, occupants));
             } catch (Throwable error) {
                 // 单个区域构造失败不该拖垮其它区域，但要知道原因（限流 60 秒一条）
                 logError("区域 " + region.getId() + " 构造标记失败", error);
@@ -307,7 +309,7 @@ public final class YinwuFoliaRegions extends JavaPlugin {
 
     private List<ShapeMarker> buildMarkers(String worldName,
                                            ThreadedRegionizer.ThreadedRegion<TickRegions.TickRegionData, TickRegions.TickRegionSectionData> region,
-                                           ServerLevel level) {
+                                           Map<Long, int[]> players) {
         long[] packedChunks = region.getOwnedPackedChunkPositions();
         if (packedChunks == null || packedChunks.length == 0) {
             return List.of();
@@ -318,11 +320,11 @@ public final class YinwuFoliaRegions extends JavaPlugin {
         double mspt = safeMetric(data, RegionTickData.Frame._15_SECONDS, RegionTickData::getMSPT);
         double tps = safeMetric(data, RegionTickData.Frame._15_SECONDS, RegionTickData::getTPS);
         double utilization = safeMetric(data, RegionTickData.Frame._15_SECONDS, RegionTickData::getUtilization) * 100.0D;
-        double peak = recordMspt(worldName + "#" + region.getId(), mspt);
+        double peak = msptHistory.record(worldName + "#" + region.getId(), mspt);
         double metric = "peak".equalsIgnoreCase(getConfig().getString("color-metric", "current")) ? peak : mspt;
 
         // 这个区域里有没有真人 / 假人：决定配色与标题标记
-        int[] occupants = countOccupants(level, packedChunks);
+        int[] occupants = countOccupants(players, packedChunks);
         int realPlayers = occupants[0];
         int bots = occupants[1];
         Color fill;
@@ -401,29 +403,28 @@ public final class YinwuFoliaRegions extends JavaPlugin {
         return List.of(createMarker(baseLabel, box, List.of(), shapeY, fill, line, detail));
     }
 
-    /** @return {真实玩家数, 假人数}：按"玩家所在区块是否属于这个区域"统计。 */
-    private int[] countOccupants(ServerLevel level, long[] packedChunks) {
-        Set<Long> cells = new HashSet<>();
-        for (long packed : packedChunks) {
-            cells.add(packed);
-        }
-        int realPlayers = 0;
-        int bots = 0;
+    /** 每个世界每轮只遍历一次玩家。同一区块分别累计真人和假人。 */
+    private static Map<Long, int[]> indexPlayers(ServerLevel level) {
+        Map<Long, int[]> players = new HashMap<>();
         for (ServerPlayer online : level.players()) {
-            int chunkX = online.getBlockX() >> 4;
-            int chunkZ = online.getBlockZ() >> 4;
-            // 与 getOwnedPackedChunkPositions() 相同的打包：低 32 位 x、高 32 位 z
-            long cellKey = ((long) chunkX & 0xFFFFFFFFL) | (((long) chunkZ & 0xFFFFFFFFL) << 32);
-            if (!cells.contains(cellKey)) {
-                continue;
-            }
-            if (isFakePlayer(online)) {
-                bots++;
-            } else {
-                realPlayers++;
+            int x = online.getBlockX() >> 4;
+            int z = online.getBlockZ() >> 4;
+            long key = (x & 0xFFFFFFFFL) | ((long) z << 32);
+            players.computeIfAbsent(key, ignored -> new int[2])[isFakePlayer(online) ? 1 : 0]++;
+        }
+        return players;
+    }
+
+    private static int[] countOccupants(Map<Long, int[]> players, long[] packedChunks) {
+        int[] result = new int[2];
+        for (long chunk : packedChunks) {
+            int[] occupants = players.get(chunk);
+            if (occupants != null) {
+                result[0] += occupants[0];
+                result[1] += occupants[1];
             }
         }
-        return new int[]{realPlayers, bots};
+        return result;
     }
 
     /** 真玩家就是原生 {@code ServerPlayer}；假人是它的子类（Carpet / YinwuCommandPlayer 都是这么做的）。 */
@@ -778,22 +779,7 @@ public final class YinwuFoliaRegions extends JavaPlugin {
         }
         map.getMarkerSets().put(PLAYER_SET_ID, set);
     }
-    /** 记录本次采样的 MSPT，返回滚动窗口内的峰值（窗口大小 = peak-window-samples 次采样）。 */
-    private double recordMspt(String key, double mspt) {
-        int window = Math.max(1, getConfig().getInt("peak-window-samples", 900));
-        ArrayDeque<Double> history = msptHistory.computeIfAbsent(key, ignored -> new ArrayDeque<>());
-        history.addLast(mspt);
-        while (history.size() > window) {
-            history.removeFirst();
-        }
-        double peak = 0.0D;
-        for (double value : history) {
-            if (value > peak) {
-                peak = value;
-            }
-        }
-        return peak;
-    }
+
     private ShapeMarker createMarker(String label, double[] outer, List<double[]> holes,
                                      float shapeY, Color fill, Color line, String detail) {
         List<Vector2d> points = new ArrayList<>(outer.length / 2);
